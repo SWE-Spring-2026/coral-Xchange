@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    name: Go tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend-dev
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend-dev/go.mod
+          cache-dependency-path: backend-dev/go.sum
+      - run: go test -v ./...
+
+  frontend:
+    name: Angular tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend-dev
+    env:
+      CYPRESS_INSTALL_BINARY: 0
+      # Dummy addresses so tests never reach real services
+      NG_APP_BACKEND_URL: http://127.0.0.1:9/
+      NG_APP_PUBLIC_ALPHA_URL: http://127.0.0.1:9/
+      NG_APP_PUBLIC_STOCKDATA_URL: http://127.0.0.1:9
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend-dev/package-lock.json
+      - run: npm ci
+      - run: npx ng test --watch=false
+
+  docker:
+    name: Production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      # Builds the same Dockerfile that Render uses
+      - run: docker build .
