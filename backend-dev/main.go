@@ -4,13 +4,17 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+
+	cors "github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	_ "github.com/glebarez/go-sqlite"
 	"github.com/joho/godotenv"
-	cors "github.com/gin-contrib/cors"
+	_ "github.com/tursodatabase/libsql-client-go/libsql"
 )
 
 var db *sql.DB
@@ -21,9 +25,9 @@ var jwtSecret []byte
 // ---------------------------------------------------------------------------
 
 func main() {
-	err := godotenv.Load()
-	if err != nil {
-		log.Fatal("Error loading .env file. Ensure STOCK_API_KEY and JWT_SECRET are set.")
+	// .env is only used for local development; the host sets real env vars.
+	if err := godotenv.Load(); err != nil {
+		log.Println("No .env file found, using environment variables")
 	}
 
 	secret := os.Getenv("JWT_SECRET")
@@ -32,11 +36,17 @@ func main() {
 	}
 	jwtSecret = []byte(secret)
 
-	// Use a relative DB path and log the absolute path so we know which file is opened.
-	dbPath := "./coral-xchange.db"
-	absPath, _ := filepath.Abs(dbPath)
-	fmt.Println("Opening DB at:", absPath)
-	db, err = sql.Open("sqlite", dbPath)
+	// Use Turso when configured, otherwise a local SQLite file.
+	driver, dsn := "sqlite", "./coral-xchange.db"
+	if tursoURL := os.Getenv("TURSO_DATABASE_URL"); tursoURL != "" {
+		driver = "libsql"
+		dsn = tursoURL + "?authToken=" + url.QueryEscape(os.Getenv("TURSO_AUTH_TOKEN"))
+	} else {
+		absPath, _ := filepath.Abs(dsn)
+		fmt.Println("Opening DB at:", absPath)
+	}
+	var err error
+	db, err = sql.Open(driver, dsn)
 	if err != nil {
 		panic(err)
 	}
@@ -47,14 +57,31 @@ func main() {
 	r := gin.Default()
 	r.Use(cors.New(cors.Config{
 		AllowOriginFunc: func(origin string) bool {
-        	return strings.HasPrefix(origin, "http://localhost:")
-    	},
+			return strings.HasPrefix(origin, "http://localhost:")
+		},
 		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-    	AllowHeaders:     []string{"Origin", "Content-Type", "Authorization"},
-    	AllowCredentials: true,
+		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization"},
+		AllowCredentials: true,
 	}))
 
-	r.GET("/", welcome)
+	// In production the Go server also serves the built Angular app.
+	staticDir := os.Getenv("STATIC_DIR")
+	if staticDir == "" {
+		r.GET("/", welcome)
+	} else {
+		r.NoRoute(func(c *gin.Context) {
+			if strings.HasPrefix(c.Request.URL.Path, "/api/") {
+				c.JSON(http.StatusNotFound, gin.H{"error": "Not found"})
+				return
+			}
+			file := filepath.Join(staticDir, filepath.Clean("/"+c.Request.URL.Path))
+			if info, err := os.Stat(file); err != nil || info.IsDir() {
+				// Let Angular's router handle paths like /stocks.
+				file = filepath.Join(staticDir, "index.html")
+			}
+			c.File(file)
+		})
+	}
 
 	api := r.Group("/api/v1")
 	{
@@ -81,5 +108,11 @@ func main() {
 		}
 	}
 
-	r.Run(":8080")
+	port := os.Getenv("PORT")
+	if port == "" {
+		port = "8080"
+	}
+	if err := r.Run(":" + port); err != nil {
+		log.Fatal(err)
+	}
 }
